@@ -6,9 +6,6 @@ defmodule TaskOrchestrator.Application do
   @impl true
   def start(_type, _args) do
     children = [
-      TaskOrchestratorWeb.Telemetry,
-      {DNSCluster, query: Application.get_env(:task_orchestrator, :dns_cluster_query) || :ignore},
-      {Phoenix.PubSub, name: TaskOrchestrator.PubSub},
       TaskOrchestratorWeb.Endpoint
     ]
 

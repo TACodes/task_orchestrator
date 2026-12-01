@@ -6,8 +6,7 @@ config :task_orchestrator, TaskOrchestratorWeb.Endpoint,
   render_errors: [
     formats: [json: TaskOrchestratorWeb.ErrorJSON],
     layout: false
-  ],
-  pubsub_server: TaskOrchestrator.PubSub
+  ]
 
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",
