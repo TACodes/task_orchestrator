@@ -5,7 +5,7 @@ defmodule TaskOrchestrator.MixProject do
     [
       app: :task_orchestrator,
       version: "0.1.0",
-      elixir: "~> 1.14",
+      elixir: "~> 1.15",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
@@ -25,13 +25,13 @@ defmodule TaskOrchestrator.MixProject do
 
   defp deps do
     [
-      {:phoenix, "~> 1.7.14"},
-      {:phoenix_live_reload, "~> 1.2", only: :dev, runtime: false},
-      {:telemetry_metrics, "~> 1.0"},
-      {:telemetry_poller, "~> 1.0"},
+      {:phoenix, "~> 1.8"},
+      {:phoenix_live_reload, "~> 1.7", only: :dev, runtime: false},
+      {:telemetry_metrics, "~> 1.2"},
+      {:telemetry_poller, "~> 1.3"},
       {:jason, "~> 1.2"},
-      {:dns_cluster, "~> 0.1.1"},
-      {:bandit, "~> 1.5"}
+      {:dns_cluster, "~> 0.3"},
+      {:bandit, "~> 1.15"}
     ]
   end
 
