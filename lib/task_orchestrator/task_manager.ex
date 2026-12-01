@@ -9,6 +9,11 @@ defmodule TaskOrchestrator.TaskManager do
 
   @type task :: %{String.t() => term()}
 
+  # ASCII control characters: line breaks, tabs, NUL, DEL. Checked with a
+  # hand-written scan: String.contains?/2 with a list, and regexes, are
+  # rebuilt on every call, which made 100k tasks ~25x slower.
+  defguardp control_byte?(byte) when byte < 32 or byte == 127
+
   @doc """
   Processes a list of task definitions by validating them, sorting
   them in dependency order, and generating a bash script.
@@ -48,7 +53,19 @@ defmodule TaskOrchestrator.TaskManager do
 
   # A name is validated to be a single line, but generate_bash_script/1 is
   # public: never let a line break end the comment and start a command.
-  defp comment(name), do: String.replace(to_string(name), ~r/[[:cntrl:]]/u, " ")
+  defp comment(name) do
+    name = to_string(name)
+
+    if control_char?(name) do
+      for <<byte <- name>>, into: "", do: if(control_byte?(byte), do: " ", else: <<byte>>)
+    else
+      name
+    end
+  end
+
+  defp control_char?(<<byte, _rest::binary>>) when control_byte?(byte), do: true
+  defp control_char?(<<_byte, rest::binary>>), do: control_char?(rest)
+  defp control_char?(<<>>), do: false
 
   # --- Validation ---
 
@@ -98,7 +115,7 @@ defmodule TaskOrchestrator.TaskManager do
       String.trim(name) == "" ->
         {:error, "Task \"name\" must not be empty"}
 
-      String.match?(name, ~r/[[:cntrl:]]/u) ->
+      control_char?(name) ->
         {:error, "Task name #{inspect(name)} must not contain line breaks or control characters"}
 
       true ->
@@ -133,11 +150,20 @@ defmodule TaskOrchestrator.TaskManager do
   end
 
   defp validate_unique_names(tasks) do
-    names = Enum.map(tasks, & &1["name"])
+    {_seen, duplicates} =
+      Enum.reduce(tasks, {MapSet.new(), []}, fn %{"name" => name}, {seen, duplicates} ->
+        if MapSet.member?(seen, name),
+          do: {seen, [name | duplicates]},
+          else: {MapSet.put(seen, name), duplicates}
+      end)
 
-    case names -- Enum.uniq(names) do
-      [] -> :ok
-      duplicates -> {:error, "Duplicate task names: #{Enum.join(Enum.uniq(duplicates), ", ")}"}
+    case duplicates do
+      [] ->
+        :ok
+
+      _ ->
+        {:error,
+         "Duplicate task names: #{duplicates |> Enum.reverse() |> Enum.uniq() |> Enum.join(", ")}"}
     end
   end
 

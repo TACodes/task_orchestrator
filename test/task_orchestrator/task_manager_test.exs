@@ -135,6 +135,11 @@ defmodule TaskOrchestrator.TaskManagerTest do
       assert {:error, "Duplicate task names: a"} == TaskManager.process_tasks(tasks)
     end
 
+    test "lists each duplicate name once, in input order" do
+      tasks = for name <- ["b", "a", "b", "a", "b"], do: task(name, "echo")
+      assert {:error, "Duplicate task names: b, a"} == TaskManager.process_tasks(tasks)
+    end
+
     test "rejects a dependency that isn't defined" do
       tasks = [task("a", "echo a", ["missing"])]
 
