@@ -1,63 +1,50 @@
 # TaskOrchestrator
 
-A Phoenix JSON API that accepts task definitions with dependency relationships, sorts them in topological order, and generates an executable bash script.
+[![CI](https://github.com/TACodes/task_orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/TACodes/task_orchestrator/actions/workflows/ci.yml)
+
+A Phoenix JSON API that takes tasks with dependencies, puts them in an order where every task runs after the tasks it requires, and turns them into a bash script.
 
 ## Requirements
 
-- Elixir ~> 1.14
-- Erlang/OTP 25+
+- Elixir 1.15+ (CI runs Elixir 1.20 / OTP 29)
 
-## Setup
+## Setup and running
 
 ```bash
 mix deps.get
-```
-
-## Running
-
-```bash
 mix phx.server
 ```
 
-The API will be available at `http://localhost:4000`.
+The API runs at `http://localhost:4000`.
 
 ## API
 
 ### `POST /api/process`
 
-Accepts a list of tasks, resolves their dependency order using topological sorting, and returns the sorted tasks along with a generated bash script.
+Send a JSON body with a `tasks` list. Each task has:
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `name` | yes | Unique name, a single line |
+| `command` | yes | Shell command to run |
+| `requires` | no | Names of tasks that must run first |
 
 #### Request
-
-Each task requires a `name` and `command`. The optional `requires` field lists task names that must execute first.
 
 ```json
 {
   "tasks": [
-    {
-      "name": "task-1",
-      "command": "touch /tmp/file1"
-    },
-    {
-      "name": "task-3",
-      "command": "echo \"Hello World!\" > /tmp/file1",
-      "requires": ["task-1"]
-    },
-    {
-      "name": "task-2",
-      "command": "cat /tmp/file1",
-      "requires": ["task-3"]
-    },
-    {
-      "name": "task-4",
-      "command": "rm /tmp/file1",
-      "requires": ["task-2", "task-3"]
-    }
+    {"name": "task-1", "command": "touch /tmp/file1"},
+    {"name": "task-3", "command": "echo \"Hello World!\" > /tmp/file1", "requires": ["task-1"]},
+    {"name": "task-2", "command": "cat /tmp/file1", "requires": ["task-3"]},
+    {"name": "task-4", "command": "rm /tmp/file1", "requires": ["task-2", "task-3"]}
   ]
 }
 ```
 
-#### Success Response (200)
+#### Response (200)
+
+The sorted tasks (only `name` and `command`) and the generated script:
 
 ```json
 {
@@ -67,36 +54,61 @@ Each task requires a `name` and `command`. The optional `requires` field lists t
     {"name": "task-2", "command": "cat /tmp/file1"},
     {"name": "task-4", "command": "rm /tmp/file1"}
   ],
-  "script": "#!/usr/bin/env bash\ntouch /tmp/file1\necho \"Hello World!\" > /tmp/file1\ncat /tmp/file1\nrm /tmp/file1\n"
+  "script": "#!/usr/bin/env bash\nset -e\n# task-1\ntouch /tmp/file1\n# task-3\necho \"Hello World!\" > /tmp/file1\n# task-2\ncat /tmp/file1\n# task-4\nrm /tmp/file1\n"
 }
 ```
 
-#### Error Response (422)
+The script stops at the first failing command (`set -e`), and each command has a `# name` comment above it.
 
-Returned when tasks contain circular dependencies or fail validation.
+#### Plain bash output
 
-```json
-{
-  "error": "Circular dependency detected"
-}
-```
-
-### Example
+Add `?format=bash` to get the script as `text/plain`, so you can run it straight away:
 
 ```bash
-curl -X POST http://localhost:4000/api/process \
-  -H "Content-Type: application/json" \
-  -d '{
-    "tasks": [
-      {"name": "task-1", "command": "touch /tmp/file1"},
-      {"name": "task-2", "command": "cat /tmp/file1", "requires": ["task-1"]},
-      {"name": "task-3", "command": "rm /tmp/file1", "requires": ["task-2"]}
-    ]
-  }'
+curl -s -X POST 'http://localhost:4000/api/process?format=bash' \
+  -H 'Content-Type: application/json' \
+  -d @tasks.json | bash
 ```
+
+```text
+#!/usr/bin/env bash
+set -e
+# task-1
+touch /tmp/file1
+# task-3
+echo "Hello World!" > /tmp/file1
+# task-2
+cat /tmp/file1
+# task-4
+rm /tmp/file1
+```
+
+Errors are always returned as JSON.
+
+#### Errors
+
+| Status | When | Example `error` |
+| --- | --- | --- |
+| 400 | The body has no `tasks` key | `Missing required "tasks" key in request body` |
+| 422 | Tasks depend on each other in a loop | `Circular dependency detected: a -> b -> a` |
+| 422 | A required task doesn't exist | `Task "a" requires "missing", which is not defined` |
+| 422 | Two tasks share a name | `Duplicate task names: a` |
+| 422 | A field is missing, empty or the wrong type | `Task "a" is missing required field "command"` |
+
+```json
+{"error": "Circular dependency detected: a -> b -> a"}
+```
+
+## How it works
+
+- `TaskOrchestrator.TaskManager` validates the tasks (shape and types, unique names, every `requires` entry exists), sorts them and builds the script. Task names can't contain line breaks, so a name can never turn into a command in the script.
+- `TaskOrchestrator.TopologicalSort` is a depth-first topological sort. It visits tasks in the order they were sent, so tasks that don't depend on each other keep that order and the output is always the same for the same input. If it finds a loop, it returns the exact path, e.g. `a -> b -> a`.
+- `TaskOrchestratorWeb.TaskController` turns the result into JSON or plain text.
 
 ## Tests
 
 ```bash
 mix test
 ```
+
+CI also checks formatting, compiler warnings, unused and retired dependencies.
