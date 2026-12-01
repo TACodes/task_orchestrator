@@ -34,6 +34,43 @@ defmodule TaskOrchestratorWeb.TaskControllerTest do
                "#!/usr/bin/env bash\nset -e\n# first\necho 1\n# second\necho 2\n"
     end
 
+    test "returns the plain script for Accept: text/plain", %{conn: conn} do
+      conn =
+        conn
+        |> put_req_header("accept", "text/plain")
+        |> post(~p"/api/process", %{"tasks" => [%{"name" => "a", "command" => "echo a"}]})
+
+      assert response_content_type(conn, :text) =~ "text/plain"
+      assert response(conn, 200) == "#!/usr/bin/env bash\nset -e\n# a\necho a\n"
+    end
+
+    test "returns a JSON error for invalid JSON", %{conn: conn} do
+      {status, _headers, body} =
+        assert_error_sent 400, fn ->
+          conn
+          |> put_req_header("content-type", "application/json")
+          |> post(~p"/api/process", "{\"tasks\": [")
+        end
+
+      assert status == 400
+      assert Jason.decode!(body) == %{"error" => "Request body is not valid JSON"}
+    end
+
+    test "returns a JSON error for an unsupported content type", %{conn: conn} do
+      {415, _headers, body} =
+        assert_error_sent 415, fn ->
+          conn
+          |> put_req_header("content-type", "text/plain")
+          |> post(~p"/api/process", "hello")
+        end
+
+      assert Jason.decode!(body) == %{"error" => "Content-Type must be application/json"}
+    end
+
+    test "returns a JSON 404 for unknown routes", %{conn: conn} do
+      assert json_response(get(conn, "/nope"), 404) == %{"error" => "Not Found"}
+    end
+
     test "returns JSON errors even with ?format=bash", %{conn: conn} do
       tasks = [%{"name" => "a", "command" => "echo a", "requires" => ["a"]}]
 

@@ -2,7 +2,7 @@ defmodule TaskOrchestratorWeb.Router do
   use TaskOrchestratorWeb, :router
 
   pipeline :api do
-    plug :accepts, ["json"]
+    plug :accepts, ["json", "text"]
   end
 
   scope "/api", TaskOrchestratorWeb do

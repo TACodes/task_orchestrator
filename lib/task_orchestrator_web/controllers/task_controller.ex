@@ -7,13 +7,13 @@ defmodule TaskOrchestratorWeb.TaskController do
   Sorts the posted tasks and returns them with a bash script.
 
   By default the response is JSON (`tasks` and `script`). With
-  `?format=bash` the response is the script itself as `text/plain`,
-  ready to pipe into `bash`. Errors are always JSON.
+  `?format=bash` or `Accept: text/plain` the response is the script
+  itself as `text/plain`, ready to pipe into `bash`. Errors are always JSON.
   """
   def process(conn, %{"tasks" => tasks} = params) do
     case TaskManager.process_tasks(tasks) do
       {:ok, ordered_tasks, bash_script} ->
-        if params["format"] == "bash" do
+        if params["format"] == "bash" or get_format(conn) == "text" do
           conn
           |> put_resp_content_type("text/plain")
           |> send_resp(200, bash_script)
