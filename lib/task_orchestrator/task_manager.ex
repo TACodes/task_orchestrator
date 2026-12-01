@@ -5,6 +5,8 @@ defmodule TaskOrchestrator.TaskManager do
   an executable bash script from the ordered tasks.
   """
 
+  alias TaskOrchestrator.TopologicalSort
+
   @type task :: %{String.t() => term()}
 
   @doc """
@@ -13,9 +15,12 @@ defmodule TaskOrchestrator.TaskManager do
 
   Each task must be a map with:
 
-    - `"name"` (string, required) - unique task identifier
+    - `"name"` (string, required) - unique task identifier, a single line
     - `"command"` (string, required) - the shell command to execute
     - `"requires"` (list of strings, optional) - names of tasks this depends on
+
+  Tasks that don't depend on each other keep the order they were given in.
+  The returned tasks contain only `"name"` and `"command"`.
 
   Returns `{:ok, sorted_tasks, bash_script}` on success or
   `{:error, reason}` if validation fails or a cycle is detected.
@@ -24,69 +29,51 @@ defmodule TaskOrchestrator.TaskManager do
   def process_tasks(tasks) do
     with :ok <- validate_tasks(tasks),
          {:ok, sorted_tasks} <- sort_tasks(tasks) do
-      bash_script = generate_bash_script(sorted_tasks)
-      {:ok, sorted_tasks, bash_script}
+      {:ok, sorted_tasks, generate_bash_script(sorted_tasks)}
     end
   end
 
   @doc """
   Generates a bash script string from an ordered list of tasks.
 
-  Each task's `"command"` is included in execution order, preceded
-  by a shebang line.
+  The script starts with a shebang and `set -e`, so it stops at the first
+  failing command. Each command is preceded by a `# name` comment.
   """
   @spec generate_bash_script([task()]) :: String.t()
   def generate_bash_script(tasks) do
-    script_body =
-      tasks
-      |> Enum.map_join("\n", fn task -> "# #{task["name"]}\n#{task["command"]}" end)
+    lines = Enum.flat_map(tasks, fn task -> ["# " <> comment(task["name"]), task["command"]] end)
 
-    "#!/usr/bin/env bash\nset -e\n" <> script_body <> "\n"
+    Enum.join(["#!/usr/bin/env bash", "set -e" | lines], "\n") <> "\n"
   end
+
+  # A name is validated to be a single line, but generate_bash_script/1 is
+  # public: never let a line break end the comment and start a command.
+  defp comment(name), do: String.replace(to_string(name), ~r/[[:cntrl:]]/u, " ")
 
   # --- Validation ---
 
   defp validate_tasks(tasks) when is_list(tasks) do
     with :ok <- validate_each_task(tasks),
-         :ok <- validate_unique_names(tasks),
-         :ok <- validate_dependencies_exist(tasks) do
-      :ok
+         :ok <- validate_unique_names(tasks) do
+      validate_dependencies_exist(tasks)
     end
   end
 
   defp validate_tasks(_), do: {:error, "Tasks must be a list"}
 
-  defp validate_each_task([]), do: :ok
-
-  defp validate_each_task([task | rest]) do
-    with :ok <- validate_task(task) do
-      validate_each_task(rest)
-    end
+  defp validate_each_task(tasks) do
+    Enum.find_value(tasks, :ok, fn task ->
+      case validate_task(task) do
+        :ok -> nil
+        error -> error
+      end
+    end)
   end
 
-  defp validate_task(%{"name" => "", "command" => _}) do
-    {:error, "Task \"name\" must not be empty"}
-  end
-
-  defp validate_task(%{"name" => _, "command" => ""}) do
-    {:error, "Task \"command\" must not be empty"}
-  end
-
-  defp validate_task(%{"name" => name, "command" => command} = task)
-       when is_binary(name) and is_binary(command) do
-    case Map.get(task, "requires") do
-      nil ->
-        :ok
-
-      requires when is_list(requires) ->
-        if Enum.all?(requires, &is_binary/1) do
-          :ok
-        else
-          {:error, "Task \"#{name}\": all entries in \"requires\" must be strings"}
-        end
-
-      _ ->
-        {:error, "Task \"#{name}\": \"requires\" must be a list of strings"}
+  defp validate_task(%{"name" => name, "command" => command} = task) do
+    with :ok <- validate_name(name),
+         :ok <- validate_command(name, command) do
+      validate_requires(name, Map.get(task, "requires"))
     end
   end
 
@@ -102,46 +89,88 @@ defmodule TaskOrchestrator.TaskManager do
     {:error, "Each task must be an object with \"name\" and \"command\" fields"}
   end
 
-  defp validate_unique_names(tasks) do
-    names = Enum.map(tasks, & &1["name"])
-    unique_names = Enum.uniq(names)
+  defp validate_name(name) when not is_binary(name) do
+    {:error, "Task \"name\" must be a string"}
+  end
 
-    if length(names) == length(unique_names) do
+  defp validate_name(name) do
+    cond do
+      String.trim(name) == "" ->
+        {:error, "Task \"name\" must not be empty"}
+
+      String.match?(name, ~r/[[:cntrl:]]/u) ->
+        {:error, "Task name #{inspect(name)} must not contain line breaks or control characters"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_command(name, command) when not is_binary(command) do
+    {:error, "Task \"#{name}\": \"command\" must be a string"}
+  end
+
+  defp validate_command(name, command) do
+    if String.trim(command) == "" do
+      {:error, "Task \"#{name}\": \"command\" must not be empty"}
+    else
+      :ok
+    end
+  end
+
+  defp validate_requires(_name, nil), do: :ok
+
+  defp validate_requires(name, requires) when is_list(requires) do
+    if Enum.all?(requires, &is_binary/1) do
       :ok
     else
-      duplicates = names -- unique_names
-      {:error, "Duplicate task names: #{Enum.join(Enum.uniq(duplicates), ", ")}"}
+      {:error, "Task \"#{name}\": all entries in \"requires\" must be strings"}
+    end
+  end
+
+  defp validate_requires(name, _requires) do
+    {:error, "Task \"#{name}\": \"requires\" must be a list of strings"}
+  end
+
+  defp validate_unique_names(tasks) do
+    names = Enum.map(tasks, & &1["name"])
+
+    case names -- Enum.uniq(names) do
+      [] -> :ok
+      duplicates -> {:error, "Duplicate task names: #{Enum.join(Enum.uniq(duplicates), ", ")}"}
     end
   end
 
   defp validate_dependencies_exist(tasks) do
     known_names = MapSet.new(tasks, & &1["name"])
 
-    tasks
-    |> Enum.flat_map(fn task -> Map.get(task, "requires", []) end)
-    |> Enum.find(fn dep -> not MapSet.member?(known_names, dep) end)
-    |> case do
-      nil -> :ok
-      missing -> {:error, "Task \"#{missing}\" referenced as a dependency but is not defined"}
-    end
+    Enum.find_value(tasks, :ok, fn task ->
+      case Enum.find(requires(task), &(not MapSet.member?(known_names, &1))) do
+        nil ->
+          nil
+
+        missing ->
+          {:error, "Task \"#{task["name"]}\" requires \"#{missing}\", which is not defined"}
+      end
+    end)
   end
+
+  # "requires" may be missing or null.
+  defp requires(task), do: Map.get(task, "requires") || []
 
   # --- Sorting ---
 
   defp sort_tasks(tasks) do
-    {task_map, adjacency_map} =
-      Enum.reduce(tasks, {%{}, %{}}, fn task, {tm, am} ->
-        name = task["name"]
-        {Map.put(tm, name, task), Map.put(am, name, task["requires"] || [])}
-      end)
+    names = Enum.map(tasks, & &1["name"])
+    adjacency_map = Map.new(tasks, &{&1["name"], requires(&1)})
+    output_by_name = Map.new(tasks, &{&1["name"], Map.take(&1, ["name", "command"])})
 
-    case TaskOrchestrator.TopologicalSort.sort(adjacency_map) do
+    case TopologicalSort.sort(adjacency_map, names) do
       {:ok, ordered_names} ->
-        sorted_tasks = Enum.map(ordered_names, &task_map[&1])
-        {:ok, sorted_tasks}
+        {:ok, Enum.map(ordered_names, &Map.fetch!(output_by_name, &1))}
 
-      {:error, _cycle} ->
-        {:error, "Circular dependency detected"}
+      {:error, {:cycle, path}} ->
+        {:error, "Circular dependency detected: " <> Enum.join(path, " -> ")}
     end
   end
 end
